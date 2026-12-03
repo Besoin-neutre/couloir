@@ -736,6 +736,12 @@ button.lien { color: var(--ink); font-weight: 400; border-radius: 0; }
 
 .prevu { margin: -4px 0 -6px; }
 
+/* Échauffement et retour au calme, tels qu'on les a faits */
+.ech-fait { display: grid; gap: 6px; grid-column: 1 / -1; }
+.ech-grille { display: grid; grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr); gap: 6px 8px; align-items: center; }
+.ech-grille > label { font-size: 14px; font-weight: 600; text-transform: none; letter-spacing: 0; color: var(--ink); }
+.ech-grille .label { font-size: 10px; }
+
 /* Dénivelé */
 .deniv { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; grid-column: 1 / -1; }
 
@@ -1393,7 +1399,7 @@ const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_CLE, {
 function verifier({ data, error }) { if (error) throw error; return data; }
 
 const CHAMPS_PROFIL = "id, prenom, nom, role, discipline, description, photo_url, couleur, objectif_km, objectif_seances, records, notifs";
-const CHAMPS_SEANCE = "id, cree_le, date, toute_semaine, type, sport, parametres, titre, contenu, consignes, fait, fait_le, ressenti, commentaire, distance_km, d_plus, d_moins, duree_min, duree_s, forme, bpm_moy, bpm_max, reps_bpm, vo2max, photos, photo_url, coach_id, coach:profils!seances_coach_id_fkey(prenom, nom)";
+const CHAMPS_SEANCE = "id, cree_le, date, toute_semaine, type, sport, parametres, titre, contenu, consignes, fait, fait_le, ressenti, commentaire, distance_km, allure_s, details, d_plus, d_moins, duree_min, duree_s, forme, bpm_moy, bpm_max, reps_bpm, vo2max, photos, photo_url, coach_id, coach:profils!seances_coach_id_fkey(prenom, nom)";
 const CHAMPS_COMMENTAIRE = "id, texte, gif_url, cree_le, auteur_id, auteur:profils!commentaires_auteur_id_fkey(id, prenom, nom, photo_url, couleur)";
 const CHAMPS_FIL = CHAMPS_SEANCE
   + ", reactions(auteur_id, emoji)"
@@ -1877,6 +1883,16 @@ const MODELES = {
     nbReps: (v) => lotsDe(v, "mixte").reduce((t, l) => t + l.n, 0),
     titre: (v) => titreLots("Séance mixte", lotsDe(v, "mixte")),
     corps: (v) => corpsLots(lotsDe(v, "mixte"), recupSeriesDe(v), ""),
+  },
+  specifique: {
+    nom: "Séance spécifique",
+    echauffement: ECHAUFFEMENT,
+    lots: { allures: ["SV1", "SV2", "AS10K", "AS21K", "AS42K", "autre"],
+      defaut: [{ n: 2, e: 600, u: "min", a: "AS21K", r: 90, ru: "min", rm: "course" }, { n: 4, e: 1000, u: "m", a: "AS10K", r: 60, ru: "min", rm: "course" }] },
+    champs: [],
+    nbReps: (v) => lotsDe(v, "specifique").reduce((t, l) => t + l.n, 0),
+    titre: (v) => titreLots("Séance spécifique", lotsDe(v, "specifique")),
+    corps: (v) => corpsLots(lotsDe(v, "specifique"), recupSeriesDe(v), ""),
   },
   cotes: {
     nom: "Côtes",
@@ -2414,6 +2430,7 @@ function kmCourse(s) { return s.sport && s.sport !== "course" ? 0 : Number(s.dis
 //  - sinon : temps total ÷ distance
 function allureSeance(s) {
   const km = Number(s.distance_km) || 0, sec = dureeSec(s) || 0;
+  if (s.allure_s && (!s.sport || s.sport === "course")) return [formatAllure(s.allure_s), "min/km"];
   if (s.sport && s.sport !== "course") return km && sec ? [(Math.round((km / (sec / 3600)) * 10) / 10).toLocaleString("fr-FR"), "km/h"] : null;
   if (s.type === "footing_fractionne") {
     // Seulement les blocs courus (pas les récups) dont on connaît la durée et l'allure ; sinon, pas d'allure
@@ -2502,6 +2519,11 @@ function etatEffort(s, debut = []) {
     ...debut,
     s.ressenti ? badgeRessenti(s.ressenti) : null,
     s.forme ? el("span", { class: "chip" }, "Forme " + s.forme + "/5") : null,
+    ...["ech", "rac"].map((k) => {
+      const x = s.details && s.details[k];
+      if (!x) return null;
+      return el("span", { class: "chip" }, (k === "ech" ? "Échauffement " : "Retour au calme ") + [x.km ? String(x.km).replace(".", ",") + " km" : null, x.allure ? formatAllure(x.allure) + " /km" : null].filter(Boolean).join(" à "));
+    }),
     s.d_plus != null || s.d_moins != null ? el("span", { class: "chip" }, [s.d_plus != null ? "D+ " + s.d_plus + " m" : null, s.d_plus != null && s.d_moins != null ? " · " : null, s.d_moins != null ? "D− " + s.d_moins + " m" : null].filter(Boolean).join("")) : null,
     texteBpm(s.bpm_moy, s.bpm_max) ? el("span", { class: "chip coeur" }, texteBpm(s.bpm_moy, s.bpm_max)) : null,
     s.vo2max ? el("span", { class: "chip" }, "VO2 max " + Number(s.vo2max).toLocaleString("fr-FR")) : null,
@@ -2515,8 +2537,40 @@ function etatEffort(s, debut = []) {
 function champsEffort(prefixe, s = {}) {
   const dist = el("input", { id: prefixe + "-distance", type: "text", inputmode: "decimal", placeholder: "8,5" });
   if (s.distance_km) dist.value = String(Number(s.distance_km)).replace(".", ",");
+  // Allure moyenne : on peut donner la distance, l'allure, ou les deux (avec la durée, l'autre se calcule)
+  const allure = el("input", { id: prefixe + "-allure", type: "text", inputmode: "decimal", placeholder: "5:30", autocomplete: "off" });
+  if (s.allure_s) allure.value = formatAllure(s.allure_s);
   let dureeTapee = dureeSec(s) != null;
-  const temps = champTemps(prefixe + "-duree", "Durée de la séance", dureeSec(s), (v) => { dureeTapee = v != null; });
+  const temps = champTemps(prefixe + "-duree", "Durée de la séance", dureeSec(s), (v) => { dureeTapee = v != null; calculer(); });
+  const allureTapee = () => { try { return lireAllure(allure.value, ""); } catch (e) { return null; } };
+  function calculer() {
+    const d = temps.valeur(), km = lireNombre(dist.value), a = allureTapee();
+    allure.placeholder = !allure.value.trim() && km && d && !Number.isNaN(d) ? formatAllure(d / km) : "5:30";
+    dist.placeholder = !dist.value.trim() && a && d && !Number.isNaN(d) ? (Math.round((d / a) * 100) / 100).toLocaleString("fr-FR") : "8,5";
+  }
+  dist.addEventListener("input", calculer);
+  allure.addEventListener("input", calculer);
+  // Échauffement et retour au calme : distance et allure (quand la séance en a)
+  const caseEch = (id, valeur, exemple, mode) => {
+    const i = el("input", { id: prefixe + "-" + id, type: "text", inputmode: mode, placeholder: exemple, autocomplete: "off" });
+    if (valeur) i.value = valeur;
+    return i;
+  };
+  const det = s.details || {};
+  const ech = {
+    ech: { km: caseEch("ech-km", det.ech && det.ech.km ? String(det.ech.km).replace(".", ",") : "", "3", "decimal"), allure: caseEch("ech-allure", det.ech && det.ech.allure ? formatAllure(det.ech.allure) : "", "6:00", "decimal") },
+    rac: { km: caseEch("rac-km", det.rac && det.rac.km ? String(det.rac.km).replace(".", ",") : "", "2", "decimal"), allure: caseEch("rac-allure", det.rac && det.rac.allure ? formatAllure(det.rac.allure) : "", "6:15", "decimal") },
+  };
+  const blocEch = el("fieldset", { class: "ech-fait", hidden: "" }, [
+    el("legend", { class: "label" }, "Échauffement et retour au calme (facultatif)"),
+    el("div", { class: "ech-grille" }, [
+      el("span", {}, ""), el("span", { class: "label" }, "Km"), el("span", { class: "label" }, "Allure /km"),
+      el("label", { for: ech.ech.km.id }, "Échauffement"), ech.ech.km, ech.ech.allure,
+      el("label", { for: ech.rac.km.id }, "Retour au calme"), ech.rac.km, ech.rac.allure,
+    ]),
+  ]);
+  ech.ech.allure.setAttribute("aria-label", "Échauffement : allure");
+  ech.rac.allure.setAttribute("aria-label", "Retour au calme : allure");
   // Dénivelé positif et négatif, en mètres
   const caseDeniv = (suffixe, valeur) => {
     const i = el("input", { id: prefixe + "-" + suffixe, type: "text", inputmode: "numeric", placeholder: "–", autocomplete: "off" });
@@ -2525,12 +2579,16 @@ function champsEffort(prefixe, s = {}) {
   };
   const dPlus = caseDeniv("dplus", s.d_plus), dMoins = caseDeniv("dmoins", s.d_moins);
   const bloc = el("div", { class: "saisie-effort" }, [
-    el("div", { class: "field" }, [el("label", { for: dist.id }, "Distance (km)"), dist]),
+    el("div", { class: "deniv" }, [
+      el("div", { class: "field" }, [el("label", { for: dist.id }, "Distance (km)"), dist]),
+      el("div", { class: "field" }, [el("label", { for: allure.id }, "Allure (min/km)"), allure]),
+    ]),
     temps.bloc,
     el("div", { class: "deniv" }, [
       el("div", { class: "field" }, [el("label", { for: dPlus.id }, "D+ (m)"), dPlus]),
       el("div", { class: "field" }, [el("label", { for: dMoins.id }, "D− (m)"), dMoins]),
     ]),
+    blocEch,
   ]);
   const lireDeniv = (input, nom) => {
     const t = input.value.trim();
@@ -2539,18 +2597,35 @@ function champsEffort(prefixe, s = {}) {
     if (!Number.isFinite(n) || n < 0 || n > 10000) throw erreurLisible(nom + " : indique un nombre de mètres, par exemple 320.");
     return n;
   };
+  const lireEch = (c, nom) => {
+    const km = lireNombre(c.km.value);
+    if (c.km.value.trim() && km === null) throw erreurLisible(nom + " : la distance doit être un nombre, par exemple 3.");
+    const a = lireAllure(c.allure.value, nom);
+    return km || a ? { ...(km ? { km } : {}), ...(a ? { allure: a } : {}) } : null;
+  };
+  calculer();
   return {
     bloc,
     // Propose une durée (celle du modèle), sauf si elle a déjà été tapée
-    proposerDuree(sec) { if (!dureeTapee) temps.poser(sec == null ? null : sec); },
+    proposerDuree(sec) { if (!dureeTapee) temps.poser(sec == null ? null : sec); calculer(); },
+    // Montre les cases de l'échauffement quand la séance en a un
+    montrerEchauffement(oui) { blocEch.hidden = !(oui || s.details); },
     lire() {
-      const distance_km = lireNombre(dist.value);
+      let distance_km = lireNombre(dist.value);
       if (dist.value.trim() && distance_km === null) throw erreurLisible("La distance doit être un nombre, par exemple 8,5.");
       if (distance_km !== null && distance_km > 300) throw erreurLisible("La distance semble trop grande : indique-la en kilomètres.");
       const d = temps.valeur();
       if (Number.isNaN(d)) throw erreurLisible("La durée doit être écrite avec des nombres (heures, minutes, secondes).");
       if (d !== null && d > 86400) throw erreurLisible("La durée semble trop grande (plus de 24 h).");
-      return { distance_km, duree_s: d, duree_min: d === null ? null : Math.round(d / 60), d_plus: lireDeniv(dPlus, "D+"), d_moins: lireDeniv(dMoins, "D−") };
+      const allure_s = lireAllure(allure.value, "Allure");
+      // Allure + durée sans distance : on calcule la distance
+      if (distance_km === null && allure_s && d) distance_km = Math.round((d / allure_s) * 100) / 100;
+      let details = null;
+      if (!blocEch.hidden) {
+        const e = lireEch(ech.ech, "Échauffement"), r = lireEch(ech.rac, "Retour au calme");
+        if (e || r) details = { ...(e ? { ech: e } : {}), ...(r ? { rac: r } : {}) };
+      }
+      return { distance_km, allure_s, details, duree_s: d, duree_min: d === null ? null : Math.round(d / 60), d_plus: lireDeniv(dPlus, "D+"), d_moins: lireDeniv(dMoins, "D−") };
     },
   };
 }
@@ -3071,6 +3146,13 @@ $("changer-profil").addEventListener("click", () => afficherChoix());
    Pour une nouvelle version : l'ajouter EN HAUT de la liste.
    ========================================================= */
 const VERSIONS = [
+  { num: "4.4", nom: "À ton allure", date: "3 décembre 2026", nouveautes: [
+    "En entrant une séance : la distance, l'allure, ou les deux. Avec la durée, l'autre se calcule toute seule.",
+    "Quand la séance a un échauffement et un retour au calme, on peut noter leur distance et leur allure.",
+  ] },
+  { num: "4.3", nom: "Spécifique", date: "1er décembre 2026", nouveautes: [
+    "Nouveau type de séance : la séance spécifique, construite comme la séance mixte (séries avec allures cibles SV1, SV2, AS10k, AS21k, AS42k ou libre).",
+  ] },
   { num: "4.2", nom: "Pleine vitesse", date: "23 novembre 2026", nouveautes: [
     "Nouveau type de séance : le sprint.",
     "Côtes et sprint se construisent série par série, comme le fractionné : en temps, en distance, ou avec une allure cible (vitesse max, VMA, AS10k…).",
@@ -3846,6 +3928,12 @@ let photoPublier = null;
 let modelePublier = null;
 let choixAvec = null;
 let effortPublier = null, formePublier = null, repsPublier = null;
+function majEchauffementSaisi() {
+  if (!modelePublier || !effortPublier) return;
+  let avec = false;
+  try { avec = !!(modelePublier.seance().parametres || {}).echauffement; } catch (e) { avec = false; }
+  effortPublier.montrerEchauffement(avec);
+}
 let pubEnModif = null; // la séance que je modifie (null = nouvelle publication)
 $("ouvrir-publier").addEventListener("click", () => ouvrirPublier(null));
 
@@ -3877,9 +3965,11 @@ function ouvrirPublier(existante = null) {
       const m = MODELES[type];
       effortPublier.proposerDuree(dureeModele(m, v));
       repsPublier.maj(m.nbReps ? m.nbReps(v) : 0, prevuRep(v, type));
+      if (modelePublier) majEchauffementSaisi();
     },
   });
   if (existante) modelePublier.charger(existante);
+  majEchauffementSaisi();
   $("pub-modele").replaceChildren(modelePublier.bloc);
   // « Avec qui ? » : à la publication, et quand je modifie MA séance (pas celle qu'on me propose)
   const autres = profilsConnus.filter((p) => p.id !== moi.id);
@@ -4099,7 +4189,7 @@ function carteSemaine(s, surChangement = () => {}) {
     modifier.addEventListener("click", () => { aller("fil"); ouvrirPublier(s); });
     const decocher = el("button", { type: "button", class: "lien petit" }, "Marquer comme non faite");
     decocher.addEventListener("click", async () => {
-      const maj = { fait: false, fait_le: null, ressenti: null, commentaire: null, distance_km: null, duree_min: null, duree_s: null, d_plus: null, d_moins: null,
+      const maj = { fait: false, fait_le: null, ressenti: null, commentaire: null, distance_km: null, allure_s: null, details: null, duree_min: null, duree_s: null, d_plus: null, d_moins: null,
         forme: null, bpm_moy: null, bpm_max: null, reps_bpm: null, vo2max: null, photos: null, photo_url: null };
       try { await pendant(decocher, "…", () => donnees.majSeance(s.id, maj)); Object.assign(s, maj); afficherEtat(); majProgression(); majObjectifsSemaine(); surChangement("decochee"); }
       catch (e) { zone.append(el("p", { class: "error" }, messageErreur(e))); }
@@ -5503,7 +5593,7 @@ function toast(texte) {
 /* ---------- PDF du coach : le calendrier d'un athlète sur une période ---------- */
 const COULEURS_TYPES = {
   footing: "#3b82c4", footing_fractionne: "#5aa7d6", sortie_longue: "#2f7d32", fractionne: "#c4481c", seuil: "#d97a1e",
-  mixte: "#9b4bd1", cotes: "#8a5a2b", vitesse: "#d1386b", renfo: "#6b6b6b", libre: "#444444",
+  mixte: "#9b4bd1", specifique: "#5b5bd6", sprint: "#e0457b", cotes: "#8a5a2b", vitesse: "#d1386b", renfo: "#6b6b6b", libre: "#444444",
 };
 function preparerExportPdf() {
   const sel = $("pdf-athlete");
